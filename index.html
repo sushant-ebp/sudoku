@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>Sudoku to graph coloring</title>
+    <meta
+      name="claude:search"
+      content="An interactive demo of a reduction in computer science: a 4x4 mini Sudoku shown as a grid and as a graph coloring problem. Click to color cells, see conflicting edges, set clues through a palette clique, and shuffle the colors as in zero-knowledge proofs."
+    />
+    <style>
+      :root {
+        --bg: #f3f6fb;
+        --ink: #172033;
+        --line: #9aa6bd;
+        --cell: #fff;
+        --bad: #d61f45;
+        box-sizing: border-box;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        color-scheme: light;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #131a29;
+          --ink: #e8edf7;
+          --line: #66738f;
+          --cell: #222c42;
+          --bad: #ff5c7a;
+          color-scheme: dark;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #131a29;
+        --ink: #e8edf7;
+        --line: #66738f;
+        --cell: #222c42;
+        --bad: #ff5c7a;
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 520px;
+        margin: auto;
+        padding: 16px;
+      }
+      h1 {
+        font-size: 1.4rem;
+        margin: 0 0 8px;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        background: var(--cell);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 6px 12px;
+        margin: 0 4px 6px 0;
+        cursor: pointer;
+      }
+      button[aria-pressed="true"] {
+        background: var(--ink);
+        color: var(--bg);
+      }
+      svg {
+        width: 100%;
+        touch-action: manipulation;
+      }
+      g.n {
+        cursor: pointer;
+      }
+      g.n:focus {
+        outline: none;
+      }
+      g.n:focus rect {
+        stroke-width: 5;
+      }
+      text {
+        font-weight: 700;
+        font-size: 17px;
+        text-anchor: middle;
+        dominant-baseline: central;
+        pointer-events: none;
+      }
+      #msg {
+        min-height: 3em;
+        margin: 4px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Sudoku to graph coloring</h1>
+      <button id="view">Show graph view</button
+      ><button id="edit" aria-pressed="false">Edit clues</button
+      ><button id="shuf">Shuffle palette</button
+      ><button id="solve">Show solution</button
+      ><button id="reset">Reset</button>
+      <p id="msg" aria-live="polite"></p>
+      <svg
+        id="s"
+        viewBox="0 0 400 400"
+        role="group"
+        aria-label="Sudoku puzzle"
+      ></svg>
+      <p>
+        Click a cell to cycle its color. The four P nodes are the palette: P1
+        means “the color of digit 1”. A thick ring marks a clue. Hover or focus
+        a node to see its constraints. “Edit clues” makes clicks change the clue
+        itself.
+      </p>
+    </main>
+    <script>
+      const HUE = ["var(--cell)", "#f2b134", "#3fa7d6", "#59b86b", "#b57edc"];
+      const CLUES = { 0: 1, 2: 3, 5: 4, 11: 3, 12: 4, 14: 2 };
+      const SOL = [1, 2, 3, 4, 3, 4, 1, 2, 2, 1, 4, 3, 4, 3, 2, 1];
+      const $ = (id) => document.getElementById(id),
+        svg = $("s");
+      let pal,
+        col,
+        clue,
+        graph = false,
+        editing = false,
+        t = 0,
+        focus = null,
+        raf;
+      const rc = (i) => [i >> 2, i % 4],
+        box = (i) => (i >> 3) * 2 + ((i % 4) >> 1);
+      const base = [];
+      for (let a = 0; a < 16; a++)
+        for (let b = a + 1; b < 16; b++) {
+          const [r, c] = rc(a),
+            [R, C] = rc(b);
+          if (r == R || c == C || box(a) == box(b)) base.push([a, b]);
+        }
+      for (let a = 16; a < 20; a++)
+        for (let b = a + 1; b < 20; b++) base.push([a, b]);
+      const edges = () =>
+        base.concat(
+          Object.entries(clue).flatMap(([i, d]) =>
+            [1, 2, 3, 4].filter((k) => k != d).map((k) => [+i, 15 + k]),
+          ),
+        );
+      function pos(i) {
+        let g, h;
+        if (i < 16) {
+          const [r, c] = rc(i),
+            a = (i / 16) * 2 * Math.PI - Math.PI / 2;
+          g = [80 + c * 80, 45 + r * 76];
+          h = [200 + 175 * Math.cos(a), 200 + 175 * Math.sin(a)];
+        } else {
+          g = [80 + (i - 16) * 80, 370];
+          h = [
+            [165, 165],
+            [235, 165],
+            [235, 235],
+            [165, 235],
+          ][i - 16];
+        }
+        return [g[0] + (h[0] - g[0]) * t, g[1] + (h[1] - g[1]) * t];
+      }
+      const el = (n, at, p = svg) => {
+        const e = document.createElementNS("http://www.w3.org/2000/svg", n);
+        for (const k in at) e.setAttribute(k, at[k]);
+        p.appendChild(e);
+        return e;
+      };
+      const lines = el("g", {});
+      const nodes = [...Array(20)].map((_, i) => {
+        const g = el("g", { class: "n", tabindex: 0, role: "button" });
+        const r = el("rect", {}, g),
+          x = el("text", {}, g);
+        g.onclick = () => click(i);
+        g.onkeydown = (e) => {
+          if (e.key == "Enter" || e.key == " ") {
+            e.preventDefault();
+            click(i);
+          }
+        };
+        g.onpointerenter = g.onfocus = () => {
+          focus = i;
+          draw();
+        };
+        g.onpointerleave = g.onblur = () => {
+          focus = null;
+          draw();
+        };
+        return { g, r, x };
+      });
+      const color = (i) => (i < 16 ? col[i] : pal[i - 16]);
+      function click(i) {
+        if (i > 15) return;
+        if (editing) {
+          const d = ((clue[i] || 0) + 1) % 5;
+          if (d) {
+            clue[i] = d;
+            col[i] = pal[d - 1];
+          } else {
+            delete clue[i];
+            col[i] = 0;
+          }
+        } else col[i] = (col[i] + 1) % 5;
+        draw();
+      }
+      function draw() {
+        lines.textContent = "";
+        let bad = 0;
+        for (const [a, b] of edges()) {
+          const clash = color(a) && color(a) == color(b),
+            hot = focus === a || focus === b;
+          if (clash) bad++;
+          const p = pos(a),
+            q = pos(b);
+          const l = el(
+            "line",
+            {
+              x1: p[0],
+              y1: p[1],
+              x2: q[0],
+              y2: q[1],
+              stroke: clash ? "var(--bad)" : hot ? "var(--ink)" : "var(--line)",
+              "stroke-width": clash ? 4 : hot ? 2.5 : 1,
+              opacity: clash || hot ? 1 : t * 0.45,
+            },
+            lines,
+          );
+          if (clash) l.setAttribute("stroke-dasharray", "8 4");
+        }
+        nodes.forEach((n, i) => {
+          const [x, y] = pos(i),
+            w = (i < 16 ? 64 : 44) * (1 - t) + 34 * t,
+            c = color(i);
+          for (const [k, v] of Object.entries({
+            x: x - w / 2,
+            y: y - w / 2,
+            width: w,
+            height: w,
+            rx: 6 + (w / 2 - 6) * t,
+            fill: HUE[c],
+            stroke: "var(--ink)",
+            "stroke-width": i < 16 && clue[i] ? 4 : 1,
+          }))
+            n.r.setAttribute(k, v);
+          const d = pal.indexOf(c) + 1;
+          n.x.textContent = i > 15 ? "P" + (i - 15) : d || "";
+          n.x.setAttribute("x", x);
+          n.x.setAttribute("y", y);
+          n.x.setAttribute("fill", c ? "#111" : "var(--ink)");
+          n.g.setAttribute(
+            "aria-label",
+            (i > 15
+              ? "Palette " + (i - 15)
+              : "Row " + (rc(i)[0] + 1) + " column " + (rc(i)[1] + 1)) +
+              ", digit " +
+              (d || "empty"),
+          );
+        });
+        const empty = col.filter((c) => !c).length;
+        $("msg").textContent = bad
+          ? `${bad} conflicting edge${bad > 1 ? "s" : ""}: connected nodes share a color.`
+          : empty
+            ? `No conflicts yet. ${empty} nodes left to color.`
+            : "Valid coloring, so the Sudoku is solved.";
+      }
+      function reset() {
+        pal = [1, 2, 3, 4];
+        clue = { ...CLUES };
+        col = [...Array(16)].map((_, i) => CLUES[i] || 0);
+        draw();
+      }
+      $("view").onclick = () => {
+        graph = !graph;
+        $("view").textContent = graph ? "Show grid view" : "Show graph view";
+        cancelAnimationFrame(raf);
+        const from = t,
+          to = +graph,
+          start = performance.now(),
+          dur = matchMedia("(prefers-reduced-motion:reduce)").matches ? 1 : 600;
+        const step = (now) => {
+          const u = Math.min(1, Math.max(0, (now - start) / dur));
+          t = from + (to - from) * u * u * (3 - 2 * u);
+          draw();
+          if (u < 1) raf = requestAnimationFrame(step);
+        };
+        raf = requestAnimationFrame(step);
+      };
+      $("edit").onclick = () => {
+        editing = !editing;
+        $("edit").setAttribute("aria-pressed", editing);
+      };
+      $("shuf").onclick = () => {
+        const p = [1, 2, 3, 4];
+        do {
+          for (let i = 3; i > 0; i--) {
+            const j = (Math.random() * (i + 1)) | 0;
+            [p[i], p[j]] = [p[j], p[i]];
+          }
+        } while (p.every((v, i) => v == i + 1));
+        const m = (c) => (c ? p[c - 1] : 0);
+        pal = pal.map(m);
+        col = col.map(m);
+        draw();
+      };
+      $("solve").onclick = () => {
+        col = SOL.map((d) => pal[d - 1]);
+        draw();
+      };
+      $("reset").onclick = reset;
+      reset();
+    </script>
+  </body>
+</html>
